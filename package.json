@@ -1,0 +1,13 @@
+{
+  "name": "codetracer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CodeTracer MVP - 로컬 Git 저장소 변경 사항 추적",
+  "scripts": {
+    "install:all": "npm --prefix backend install && npm --prefix frontend install",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "verify": "bash scripts/verify.sh"
+  }
+}
