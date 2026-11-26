@@ -42,8 +42,8 @@ function parseDiff(diff: string): Row[] {
 }
 
 export default function DiffView({ data }: { data: FileDiff }) {
-  if (data.binary) return <p className="muted">바이너리 파일이라 diff를 표시하지 않습니다.</p>;
-  if (!data.diff.trim()) return <p className="muted">HEAD 대비 차이가 없습니다.</p>;
+  if (data.binary) return <p className="muted empty">바이너리 파일입니다. 사람이 읽으라고 만든 게 아닙니다.</p>;
+  if (!data.diff.trim()) return <p className="muted empty">HEAD 와 동일합니다. 소란 피울 일 없음.</p>;
 
   const rows = parseDiff(data.diff);
   return (
