@@ -120,9 +120,12 @@ npm run verify               # = bash scripts/verify.sh
 }
 ```
 
-`status` 값: `A` 추가 · `M` 수정 · `D` 삭제 · `R` 이름 변경(`origPath` 포함) · `?` untracked. `xy` 는 git이 출력한 2글자 상태 코드 그대로입니다.
+`status` 값: `A` 추가(intent-to-add ` A` 포함) · `M` 수정 · `D` 삭제 · `R` 이름 변경(`origPath` 포함) · `C` 충돌(`UU`/`AA`/`DD`/`AU`/`UA`/`DU`/`UD`) · `?` untracked. `xy` 는 git이 출력한 2글자 상태 코드 그대로입니다.
 
-### `GET /api/diff?path=<dir>&file=<repo-relative-path>`
+### `GET /api/diff?path=<dir>&file=<repo-relative-path>[&xy=<상태 코드>]`
+
+- `xy` (선택): 같은 경로가 `D ` 와 `??` 처럼 두 항목으로 나올 때 어느 항목의 diff 인지 지정합니다. 생략하면 경로가 같은 첫 항목을 씁니다.
+- git 은 `--literal-pathspecs` 로 실행하므로 `a[1].txt` 같은 파일명이 glob 패턴으로 해석되지 않습니다.
 
 ```json
 { "file": "src/a.ts", "status": "M", "untracked": false, "binary": false,

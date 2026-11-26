@@ -1,4 +1,4 @@
-export type ChangeKind = "A" | "M" | "D" | "R" | "?";
+export type ChangeKind = "A" | "M" | "D" | "R" | "C" | "?";
 
 export interface CommitInfo {
   hash: string;
@@ -54,5 +54,7 @@ async function get<T>(endpoint: string, params: Record<string, string>): Promise
 export const api = {
   repo: (path: string) => get<RepoInfo>("/api/repo", { path }),
   changes: (path: string) => get<ChangesResponse>("/api/changes", { path }),
-  diff: (path: string, file: string) => get<FileDiff>("/api/diff", { path, file }),
+  /** xy: 같은 경로가 여러 항목(예: "D " 와 "??")으로 나올 때 어느 항목의 diff 인지 지정 */
+  diff: (path: string, file: string, xy?: string) =>
+    get<FileDiff>("/api/diff", xy ? { path, file, xy } : { path, file }),
 };

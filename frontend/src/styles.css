@@ -377,8 +377,9 @@ button.secondary:hover:not(:disabled) { color: var(--paper); border-color: var(-
 .kind-A { color: var(--forest); }
 .kind-M { color: var(--gold); }
 .kind-D { color: var(--oxblood); }
-.kind-U { color: var(--ink-soft); border-style: dashed; }
+.kind-untracked { color: var(--ink-soft); border-style: dashed; }
 .kind-R { color: var(--ink-soft); }
+.kind-C { color: var(--oxblood); border-style: double; border-width: 3px; }
 .file.active .kind { color: var(--paper); }
 
 .legend {

@@ -25,7 +25,7 @@ app.get("/api/health", (_req, res) => {
 
 app.get("/api/repo", handle((req) => getRepoInfo(q(req, "path"))));
 app.get("/api/changes", handle((req) => getChanges(q(req, "path"))));
-app.get("/api/diff", handle((req) => getFileDiff(q(req, "path"), q(req, "file"))));
+app.get("/api/diff", handle((req) => getFileDiff(q(req, "path"), q(req, "file"), q(req, "xy"))));
 
 const PORT = Number(process.env.PORT ?? 4000);
 const HOST = process.env.HOST ?? "127.0.0.1"; // 로컬 파일 시스템을 읽는 API 이므로 기본은 localhost 에만 바인딩

@@ -26,7 +26,8 @@ function git(cwd: string, args: string[], okCodes: number[] = [0]): Promise<RunR
   return new Promise((resolve, reject) => {
     execFile(
       "git",
-      ["-c", "core.quotepath=false", "-c", "color.ui=never", ...args],
+      // --literal-pathspecs: 파일명의 glob 문자([ ] * ?)나 ':' 가 pathspec 패턴으로 해석되지 않게 한다
+      ["--literal-pathspecs", "-c", "core.quotepath=false", "-c", "color.ui=never", ...args],
       { cwd, maxBuffer: 64 * 1024 * 1024, windowsHide: true, encoding: "utf8" },
       (err, stdout, stderr) => {
         const rawCode = err ? (err as NodeJS.ErrnoException & { code?: unknown }).code : 0;
@@ -128,8 +129,11 @@ export async function getRepoInfo(inputPath: string): Promise<RepoInfo> {
 // GET /api/changes
 // ---------------------------------------------------------------------------
 
-/** A: 추가, M: 수정, D: 삭제, R: 이름 변경, ?: untracked(새 파일, 아직 add 안 됨) */
-export type ChangeKind = "A" | "M" | "D" | "R" | "?";
+/** A: 추가, M: 수정, D: 삭제, R: 이름 변경/복사, C: 충돌(unmerged), ?: untracked(새 파일, 아직 add 안 됨) */
+export type ChangeKind = "A" | "M" | "D" | "R" | "C" | "?";
+
+/** git status 의 unmerged(충돌) 상태 코드 */
+const CONFLICT_XY = new Set(["UU", "AA", "DD", "AU", "UA", "DU", "UD"]);
 
 export interface FileChange {
   path: string; // 저장소 루트 기준, '/' 구분자
@@ -144,8 +148,9 @@ export interface FileChange {
 function classify(xy: string): ChangeKind {
   const [x, y] = xy;
   if (xy === "??") return "?";
+  if (CONFLICT_XY.has(xy)) return "C";
   if (x === "D" || y === "D") return "D";
-  if (x === "A") return "A";
+  if (x === "A" || y === "A") return "A"; // y === "A": intent-to-add (git add -N)
   if (x === "R" || x === "C" || y === "R") return "R";
   return "M";
 }
@@ -205,7 +210,8 @@ function normalizeFile(root: string, file: string): string {
   if (!file || !file.trim()) throw new ApiError("file 파라미터가 필요합니다.");
   const abs = path.resolve(root, file);
   const rel = path.relative(root, abs);
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+  // ".." 자체나 "../" 로 시작하는 경우만 저장소 밖. "..foo.txt" 같은 파일명은 허용
+  if (!rel || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
     throw new ApiError(`저장소 밖의 경로는 조회할 수 없습니다: ${file}`);
   }
   return rel.split(path.sep).join("/");
@@ -229,10 +235,16 @@ function parseNumstat(out: string) {
   return { additions, deletions, binary };
 }
 
-export async function getFileDiff(inputPath: string, fileParam: string): Promise<FileDiff> {
+/**
+ * xy: 변경 목록의 상태 코드. 같은 경로가 "D " 와 "??" 처럼 두 항목으로 나올 때 어느 쪽 diff 인지 구분한다.
+ *     생략하거나 일치하는 항목이 없으면 경로가 같은 첫 항목을 쓴다.
+ */
+export async function getFileDiff(inputPath: string, fileParam: string, xy = ""): Promise<FileDiff> {
   const root = await requireRepo(inputPath);
   const file = normalizeFile(root, fileParam);
-  const change = (await listChanges(root)).find((c) => c.path === file || c.origPath === file);
+  const changes = await listChanges(root);
+  const matchesPath = (c: FileChange) => c.path === file || c.origPath === file;
+  const change = (xy && changes.find((c) => matchesPath(c) && c.xy === xy)) || changes.find(matchesPath);
 
   let diffOut: string;
   let numstatOut: string;

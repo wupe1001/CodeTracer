@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useRef, useState } from "react";
 import { api, ChangeKind, FileChange, FileDiff, RepoInfo } from "./api";
 import DiffView from "./components/DiffView";
 
@@ -9,8 +9,15 @@ const KIND_LABEL: Record<ChangeKind, string> = {
   M: "수정 — 고쳤다고 믿는 중",
   D: "삭제 — 드물게 옳은 결정",
   R: "이름 변경 — 본질은 그대로",
+  C: "충돌 — 두 진실이 맞섰다",
   "?": "추적되지 않음 — 아직 아무도 모름",
 };
+
+/** 배지 CSS 클래스 ("?" 는 클래스 이름에 쓸 수 없으므로 별도 이름) */
+const kindClass = (k: ChangeKind) => (k === "?" ? "kind-untracked" : `kind-${k}`);
+
+/** 같은 경로가 "D " 와 "??" 로 두 번 나올 수 있으므로 항목 식별은 xy + 경로 */
+const changeKey = (c: FileChange) => `${c.xy}\0${c.path}`;
 
 const TODAY = new Date().toLocaleDateString("ko-KR", {
   year: "numeric",
@@ -42,20 +49,28 @@ export default function App() {
   const [repoPath, setRepoPath] = useState("");
   const [repo, setRepo] = useState<RepoInfo | null>(null);
   const [changes, setChanges] = useState<FileChange[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<FileChange | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
   const [loading, setLoading] = useState(false);
   const [diffLoading, setDiffLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // 요청 순번: 응답이 도착했을 때 순번이 최신이 아니면(그사이 새 요청이 나갔으면) 무시한다
+  const loadSeq = useRef(0);
+  const diffSeq = useRef(0);
+
   async function load(path: string) {
+    const id = ++loadSeq.current;
+    diffSeq.current++; // 진행 중인 diff 요청 응답도 무효화
     setLoading(true);
+    setDiffLoading(false);
     setError(null);
     setSelected(null);
     setDiff(null);
     setChanges([]);
     try {
       const info = await api.repo(path);
+      if (id !== loadSeq.current) return;
       setRepo(info);
       setRepoPath(path);
       try {
@@ -63,26 +78,35 @@ export default function App() {
       } catch {
         /* 저장 불가 환경은 무시 */
       }
-      if (info.isRepo) setChanges((await api.changes(path)).changes);
+      if (info.isRepo) {
+        const res = await api.changes(path);
+        if (id !== loadSeq.current) return;
+        setChanges(res.changes);
+      }
     } catch (e) {
+      if (id !== loadSeq.current) return;
       setRepo(null);
       setError((e as Error).message);
     } finally {
-      setLoading(false);
+      if (id === loadSeq.current) setLoading(false);
     }
   }
 
-  async function openDiff(file: string) {
-    setSelected(file);
+  async function openDiff(change: FileChange) {
+    const id = ++diffSeq.current;
+    setSelected(change);
     setDiffLoading(true);
     setError(null);
     try {
-      setDiff(await api.diff(repoPath, file));
+      const d = await api.diff(repoPath, change.path, change.xy);
+      if (id !== diffSeq.current) return;
+      setDiff(d);
     } catch (e) {
+      if (id !== diffSeq.current) return;
       setDiff(null);
       setError((e as Error).message);
     } finally {
-      setDiffLoading(false);
+      if (id === diffSeq.current) setDiffLoading(false);
     }
   }
 
@@ -196,15 +220,15 @@ export default function App() {
             )}
             <ol>
               {changes.map((c) => {
-                const k = c.status === "?" ? "U" : c.status;
+                const key = changeKey(c);
                 return (
-                  <li key={c.path}>
+                  <li key={key}>
                     <button
-                      className={`file ${selected === c.path ? "active" : ""}`}
-                      onClick={() => openDiff(c.path)}
+                      className={`file ${selected && changeKey(selected) === key ? "active" : ""}`}
+                      onClick={() => openDiff(c)}
                       title={`${KIND_LABEL[c.status]} (git: "${c.xy}")`}
                     >
-                      <span className={`kind kind-${k}`}>{k}</span>
+                      <span className={`kind ${kindClass(c.status)}`}>{c.status}</span>
                       <span className="file-path">
                         {c.origPath && <span className="orig">{c.origPath} → </span>}
                         {c.path}
@@ -217,7 +241,8 @@ export default function App() {
             {changes.length > 0 && (
               <p className="legend">
                 <span className="kind kind-A">A</span> 추가 <span className="kind kind-M">M</span> 수정{" "}
-                <span className="kind kind-D">D</span> 삭제 <span className="kind kind-U">U</span> 미추적
+                <span className="kind kind-D">D</span> 삭제 <span className="kind kind-R">R</span> 이름 변경{" "}
+                <span className="kind kind-C">C</span> 충돌 <span className="kind kind-untracked">?</span> 미추적
               </p>
             )}
           </aside>
@@ -233,7 +258,7 @@ export default function App() {
             {selected && (
               <>
                 <h2 className="diff-title">
-                  <span className="file-path">{selected}</span>
+                  <span className="file-path">{selected.path}</span>
                   {diff && !diffLoading && (
                     <span className="stats">
                       <span className="plus">+{diff.additions}</span>
