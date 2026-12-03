@@ -122,7 +122,7 @@ export default function App() {
     <div className="app">
       <header className="masthead">
         <div className="masthead-meta">
-          <span>제1권 · 첫 번째 마일스톤</span>
+          <span>최종판 · AI Agent 작업 기록부</span>
           <span>{TODAY}</span>
         </div>
         <h1>CodeTracer</h1>

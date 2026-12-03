@@ -2,188 +2,274 @@
 
 # CodeTracer
 
-**로컬 Git 저장소의 변경 사항을 한눈에 보여 주는 웹 대시보드**
+**AI Agent 가 고친 코드를 "무엇을 · 왜 · 검증했는가" 와 함께 남기는 로컬 작업 기록 도구**
 
-저장소 정보 → 변경 파일 목록 → 파일별 diff
+변경 수집 → diff → 작업 기록(이유) → 테스트 결과 → 대시보드 → Claude Code 자동 기록
 
 ![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=nodedotjs&logoColor=white)
+![Git](https://img.shields.io/badge/Git-2.22%2B-F05032?logo=git&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
 ![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
-![Milestone](https://img.shields.io/badge/milestone-1%20(MVP)-lightgrey)
+![verify](https://img.shields.io/badge/verify.sh-102%20checks-2f5233)
 
 </div>
 
-![변경 목록과 diff](docs/screenshots/02-diff-modified.png)
+![작업 기록 상세 — Agent 자동 기록](docs/screenshots/04-agent-record.png)
 
-## 주요 기능
+## 목차
 
-- **저장소 정보**: 현재 브랜치, 최신 커밋(해시 · 메시지 · 작성자 · 날짜). detached HEAD와 커밋이 없는 저장소도 처리합니다.
-- **변경 파일 목록**: `git status` 기준으로 추가(A) · 수정(M) · 삭제(D) · 이름 변경(R) · 충돌(C) · 미추적(?) 파일을 유형과 함께 표시합니다.
-- **파일별 diff**: 추가 줄은 초록, 삭제 줄은 빨강으로 구분하고 줄 번호를 붙입니다. untracked 파일은 파일 전체를 추가 줄로 보여 줍니다.
-- **라이트 / 다크 모드**: 시스템 설정을 따라갑니다.
+1. [Why — 왜 만들었나](#why--왜-만들었나)
+2. [What — 핵심 기능](#what--핵심-기능)
+3. [How — 구조와 동작 원리](#how--구조와-동작-원리)
+4. [설치](#설치)
+5. [실행](#실행)
+6. [검증](#검증)
+7. [Agent / Harness 설정](#agent--harness-설정)
+8. [API](#api)
+9. [프로젝트 구조](#프로젝트-구조)
 
-> MVP 범위: 로컬 저장소 1개만 다룹니다. 수정 이유 기록과 테스트 실행은 다음 마일스톤에서 다룹니다.
+---
 
-## 실행 화면
+## Why — 왜 만들었나
 
-| untracked 파일 — 전체가 추가 줄로 표시 | 다크 모드 |
-| :---: | :---: |
-| ![untracked 파일 diff](docs/screenshots/03-diff-untracked.png) | ![다크 모드](docs/screenshots/04-dark.png) |
+동아리 프로젝트에서 Codex 같은 AI Agent 에게 코드를 고치게 하면 결과물(diff)은 남지만,
 
-| Git 저장소가 아닌 경로 |
-| :---: |
-| ![저장소가 아닌 경로](docs/screenshots/05-not-a-repo.png) |
+- **왜** 그렇게 고쳤는지 (어떤 요청에서 시작됐고 Agent 가 무엇을 판단했는지)
+- **검증은 했는지** (테스트를 돌렸는지, 통과했는지)
 
-## 시작하기
+는 대화창 안에만 있다가 사라졌습니다. 나중에 커밋 하나를 보고 "이건 왜 이렇게 됐지?" 를 확인하려면 대화 기록을 뒤지거나 다시 실행해 봐야 했습니다.
 
-**요구 사항**: Node.js 18 이상, Git 2.22 이상
+CodeTracer 는 **바뀐 코드 + 바꾼 이유 + 테스트 결과를 하나의 작업 기록으로** 묶어 저장하고, 웹 대시보드에서 다시 볼 수 있게 합니다. Claude Code 와 연결하면 Agent 가 응답을 마칠 때마다 이 기록이 **자동으로** 남습니다.
 
-```bash
-# 1. 설치
-npm run install:all
+## What — 핵심 기능
 
-# 2. 실행 (터미널 두 개)
-npm run dev:backend      # http://127.0.0.1:4000
-npm run dev:frontend     # http://localhost:5173
+| 기능 | 설명 |
+| --- | --- |
+| **변경 수집** | 로컬 Git 저장소의 브랜치·최신 커밋과 변경 파일 목록을 `git status` 와 **정확히 같게** 보여 줍니다. 추가(A)·수정(M)·삭제(D)·이름 변경(R)·충돌(C)·미추적(?) |
+| **diff** | 파일별 diff 를 추가(초록)/삭제(빨강)와 줄 번호로 표시. untracked 파일은 파일 전체를 추가 줄로 보여 줍니다. |
+| **작업 기록(이유)** | 제목과 수정 이유를 적으면, 그 순간의 변경 목록·줄 수·전체 patch 를 **스냅샷**으로 저장합니다. 나중에 코드가 바뀌어도 기록 당시 diff 그대로 남습니다. |
+| **테스트 실행** | 저장소의 `.codetracer.json` 에 적은 테스트 명령을 실행해 통과 여부·exit code·걸린 시간·출력(마지막 200줄)을 기록에 붙입니다. 시간 제한을 넘기면 하위 프로세스까지 종료합니다. |
+| **기록 대시보드** | 기록을 최신순으로 보고, 출처(직접 작성 / Agent 자동)·테스트 결과(통과 / 실패 / 미실행) 배지로 구분합니다. |
+| **Claude Code 자동 기록** | Claude Code 의 Stop hook 이 응답마다 기록을 만듭니다. 마지막 사용자 요청이 제목·이유가 되고 Agent 의 마지막 응답이 요약으로 붙습니다. 같은 변경은 한 번만 기록합니다. |
+
+### 실행 화면
+
+**① 현재 변경 + 작업 기록 남기기** — 변경 파일 목록과 diff, 그 위에 이유를 적는 폼
+
+![현재 변경과 기록 작성 폼](docs/screenshots/01-changes-form.png)
+
+**② 작업 기록 목록** — 출처(직접 작성 / Agent 자동)와 테스트 결과 배지, 파일 수와 줄 수 합계
+
+![작업 기록 목록](docs/screenshots/02-records-list.png)
+
+**③ 기록 상세** — 수정 이유, 테스트 결과(실패 출력), 기록 당시의 파일별 diff
+
+![기록 상세 — diff 와 테스트 결과](docs/screenshots/03-record-detail.png)
+
+**④ Agent 자동 기록** — Claude Code Stop hook 이 남긴 기록 (사용자 요청 + Agent 응답 요약 + 테스트)
+
+![Agent 자동 기록](docs/screenshots/04-agent-record.png)
+
+<details>
+<summary>다크 모드 (시스템 설정을 따름)</summary>
+
+![다크 모드](docs/screenshots/05-dark.png)
+
+</details>
+
+## How — 구조와 동작 원리
+
+```mermaid
+flowchart LR
+  subgraph repo["대상 Git 저장소"]
+    WT["작업 트리"]
+    REC[".git/codetracer/<br/>records/*.json<br/>hook.log"]
+    CFG[".codetracer.json<br/>(테스트 명령)"]
+  end
+  GIT["git CLI<br/>status · diff"]
+  API["Express API<br/>(backend)"]
+  UI["React 대시보드<br/>(frontend)"]
+  CC["Claude Code<br/>Stop hook"]
+  CLI["cli.js hook"]
+
+  WT --> GIT --> API --> UI
+  UI -- "기록 저장 / 테스트 실행" --> API
+  API -- "스냅샷 저장" --> REC
+  API -- "테스트 실행" --> CFG
+  CC -- "응답 종료 시 hook JSON" --> CLI
+  CLI -- "변경 있으면 자동 기록" --> REC
 ```
 
-브라우저에서 http://localhost:5173 을 열고 저장소 경로(예: `C:\projects\my-repo`, `/home/me/repo`)를 입력한 뒤 **열람** 을 누릅니다.
+- **git CLI → Express API → React**: 백엔드는 git 을 셸 없이 `execFile` 로 실행하고(`--literal-pathspecs`, `core.quotepath=false`), 출력을 파싱해 JSON 으로 줍니다. 프론트엔드는 그 결과를 그대로 그립니다. 기준은 언제나 **git 명령 결과와의 일치**입니다.
+- **기록 저장 위치**: 대상 저장소의 `.git/codetracer/records/<id>.json`. `.git` 안이라 `git status` 에 나오지 않고 커밋되지도 않습니다. 별도 DB 가 없습니다.
+- **스냅샷**: 기록할 때 `/api/changes`·`/api/diff` 와 같은 로직으로 변경 목록과 patch 를 떠서 저장합니다. 테스트보다 먼저 떠 두므로, 테스트가 파일을 바꿔도 기록 대상은 요청 시점의 변경입니다. patch 가 1MB 를 넘으면 잘라내고 표시합니다.
+- **Hook 흐름**:
+  1. Claude Code 가 응답을 마치면 Stop hook 이 `node backend/dist/cli.js hook` 을 실행하고 stdin 으로 `{ cwd, transcript_path, ... }` 를 넘깁니다.
+  2. `cwd` 저장소의 변경을 스냅샷으로 뜹니다. **변경이 없거나 직전 기록과 changes·patch 가 같으면 기록하지 않습니다.**
+  3. transcript(JSONL)에서 마지막 사용자 요청과 Agent 의 마지막 응답을 꺼냅니다 (tool 결과·시스템 메시지는 제외).
+     제목 = 요청 앞 60자, 이유 = 요청 전문 + Agent 응답 앞부분(요약).
+  4. `.codetracer.json` 의 `runTestsOnHook` 이 `true` 면 테스트를 실행합니다.
+  5. 출처 `agent-hook` 으로 저장합니다. **어떤 경우에도 exit 0** 이라 Claude Code 작업을 막지 않으며, 결과와 오류는 `.git/codetracer/hook.log` 에 남습니다.
+- **보안**: 서버는 `127.0.0.1` 에만 바인딩합니다. 파일을 쓰거나 명령을 실행하는 `POST` 는 JSON 본문 + localhost Origin 만 허용해, 다른 웹사이트가 브라우저를 통해 테스트 명령을 실행시키지 못하게 합니다.
+
+## 설치
+
+### 요구 환경
+
+| 항목 | 버전 / 비고 |
+| --- | --- |
+| Node.js | **18 이상** (22 에서 개발·검증) |
+| Git | **2.22 이상** (`git branch --show-current` 사용) |
+| Windows | **Git Bash** 필요 (Git for Windows 에 포함). `verify.sh` 실행과 Claude Code hook 이 Git Bash 로 동작합니다. |
+| Claude Code | 자동 기록을 쓸 때만 필요 |
+
+> Windows 에서 `bash` 가 WSL(`C:\Windows\System32\bash.exe`)로 잡히면 `node` 를 찾지 못합니다. `verify.sh` 는 **Git Bash 창**에서 실행하세요.
+
+### 설치 명령
+
+```bash
+git clone https://github.com/wupe1001/CodeTracer.git
+cd CodeTracer
+npm run install:all          # backend, frontend 의존성 설치
+npm run build                # backend/dist, frontend/dist 생성
+```
+
+## 실행
+
+### 프로덕션 모드 (권장 — 서버 하나로 대시보드 + API)
+
+**Git Bash**
+
+```bash
+npm run build && npm start               # http://127.0.0.1:4000
+PORT=4001 npm start                      # 4000 포트를 이미 쓰고 있다면
+```
+
+**PowerShell** (Windows PowerShell 5.1 은 `&&` 를 지원하지 않으므로 `;` 로 잇습니다)
+
+```powershell
+npm run build; if ($?) { npm start }     # http://127.0.0.1:4000
+$env:PORT = "4001"; npm start            # 4000 포트를 이미 쓰고 있다면
+```
+
+브라우저에서 http://127.0.0.1:4000 을 열고, 저장소 경로(예: `C:\projects\my-repo`, `/home/me/repo`)를 입력한 뒤 **열람** 을 누릅니다.
+
+### 개발 모드 (코드 수정 시 자동 반영)
+
+터미널 두 개에서 실행합니다. Vite 가 `/api` 요청을 백엔드로 프록시합니다.
+
+```bash
+npm run dev:backend          # http://127.0.0.1:4000 (tsx watch)
+npm run dev:frontend         # http://localhost:5173  ← 이 주소로 접속
+```
 
 <details>
 <summary>포트 · 주소 바꾸기</summary>
 
-- 백엔드 포트: `PORT=5000 npm run dev:backend`
-- 프론트엔드가 바라볼 백엔드: `BACKEND_URL=http://127.0.0.1:5000 npm run dev:frontend`
-- 백엔드는 로컬 파일 시스템을 읽으므로 기본적으로 `127.0.0.1` 에만 바인딩됩니다.
+| 목적 | Git Bash | PowerShell |
+| --- | --- | --- |
+| 백엔드 포트 | `PORT=5000 npm run dev:backend` | `$env:PORT="5000"; npm run dev:backend` |
+| 프론트엔드가 바라볼 백엔드 | `BACKEND_URL=http://127.0.0.1:5000 npm run dev:frontend` | `$env:BACKEND_URL="http://127.0.0.1:5000"; npm run dev:frontend` |
 
 </details>
+
+### 테스트 명령 설정 — `.codetracer.json`
+
+기록할 **대상 저장소의 루트**에 둡니다. 없으면 테스트 기능만 꺼지고 나머지는 그대로 동작합니다.
+
+```json
+{
+  "testCommand": "npm test",
+  "timeoutSec": 300,
+  "runTestsOnHook": true
+}
+```
+
+| 키 | 기본값 | 설명 |
+| --- | --- | --- |
+| `testCommand` | (없음) | 저장소 루트에서 셸로 실행할 명령. Windows 는 `cmd.exe`, 그 외는 `/bin/sh` |
+| `timeoutSec` | `300` | 이 시간을 넘기면 하위 프로세스까지 종료하고 "시간 초과" 로 기록 |
+| `runTestsOnHook` | `false` | Claude Code 자동 기록 때도 테스트를 실행할지 |
+
+`.codetracer.json` 자체도 다른 파일처럼 변경 목록과 기록에 포함됩니다 (테스트 명령이 바뀌면 결과의 의미도 바뀌기 때문). 빼고 싶다면 대상 저장소의 `.gitignore` 에 넣으세요.
+
+### Claude Code 자동 기록 — `install-hook`
+
+```bash
+npm run build                                               # hook 은 backend/dist/cli.js 를 실행
+node backend/dist/cli.js install-hook --path <대상 저장소>
+node backend/dist/cli.js uninstall-hook --path <대상 저장소>   # 제거
+```
+
+- 대상 저장소의 `.claude/settings.local.json` 에 Stop hook 을 **추가**합니다. 기존 권한·hook 설정은 보존하고, 여러 번 설치해도 하나만 남습니다. 설정 파일이 깨진 JSON 이면 건드리지 않고 실패합니다.
+- hook 명령은 `cli.js` 의 **절대 경로**를 씁니다 (`node "C:/…/backend/dist/cli.js" hook`). CodeTracer 폴더를 옮기면 다시 설치하세요.
+- `settings.local.json` 이 대상 저장소의 변경 목록에 섞이지 않도록 `.git/info/exclude` 에 추가합니다.
+- 설치 후 **새 Claude Code 세션**부터 적용됩니다 (실행 중인 세션은 `/hooks` 메뉴에서 확인).
+- 문제가 있으면 대상 저장소의 `.git/codetracer/hook.log` 를 보세요. `record` / `skip no-changes` / `skip duplicate` / `warn` / `error` 가 한 줄씩 남습니다.
+
+수동 기록은 CLI 로도 할 수 있습니다.
+
+```bash
+node backend/dist/cli.js record --path <repo> --title "제목" --reason "이유" [--run-tests] [--source manual|agent-hook]
+```
 
 ## 검증
 
 ```bash
-npm run verify           # = bash scripts/verify.sh  (Windows는 Git Bash에서 실행)
+npm run verify               # = bash scripts/verify.sh   (Windows 는 Git Bash 에서)
 ```
 
-임시 Git 저장소에 여러 변경 상황을 만든 뒤, **git 명령 결과를 기준값으로 API 응답과 비교**해 항목마다 PASS/FAIL 을 출력합니다. 모두 PASS 면 종료 코드 0입니다.
+`verify.sh` 는 임시 폴더에 Git 저장소를 여러 개 만들어 다양한 변경 상황을 구성한 뒤, **git 명령 결과(또는 셸에서 직접 실행한 결과)를 기대값으로 두고** API·CLI 결과와 비교합니다. 항목마다 PASS/FAIL을 출력하고, 모두 PASS 면 종료 코드 0 입니다 (현재 102개 검사).
 
-| 확인 항목 | 기준값 |
+| # | 검사 영역 | 기대값의 출처 |
+| --- | --- | --- |
+| 1 | 저장소 정보: 브랜치, 커밋 해시·메시지·작성자·날짜, 저장소가 아닌 경로 | `git branch --show-current`, `git rev-parse HEAD`, `git log -1` |
+| 2 | 변경 목록과 유형: ` M` `M ` ` D` `A ` `??` ` A`(intent-to-add) `UU`(충돌), 같은 경로 `D `+`??` | `git status --porcelain --untracked-files=all` |
+| 3 | tracked 파일 줄 수와 diff: glob 문자 파일명 `a[1].txt`, `..foo.txt` | `git diff --numstat HEAD`, `git diff HEAD -- <file>` |
+| 4 | untracked 파일: 전체가 추가 줄, 끝 개행 없는 파일 | 파일 줄 수와 내용 |
+| 5 | 입력 검증: 저장소 밖 경로, 저장소가 아닌 경로 | HTTP 400 |
+| 6 | 작업 기록: 스냅샷 = git 결과, 기록 후 `git status` 불변, 최신순, 잘못된 id 400, CLI 기록, Origin 검사 | git 명령, 파일 위치 |
+| 7 | 테스트 실행: 통과/실패 exit code, 시간 초과, 출력 200줄, 설정 파일 오류, patch 1MB 제한 | 같은 명령을 셸에서 직접 실행한 결과 |
+| 8 | Stop hook: 가짜 transcript 로 자동 기록, 변경 없음·중복 시 미기록, 잘못된 입력에도 exit 0, `runTestsOnHook` | git 결과, 요청 원문 |
+| 9 | install-hook: 기존 설정 보존, 중복 설치 방지, 절대 경로, bash 로 실제 실행, uninstall 시 원상 복구 | 설치 전 설정 파일 |
+| 10 | 프로덕션: `/` 와 클라이언트 경로가 `index.html`, 정적 파일 200, 없는 API 404 | `frontend/dist/index.html` |
+
+- 백엔드가 `http://127.0.0.1:4567` 에 없으면 빌드해서 임시로 띄우고 끝나면 종료합니다. 이미 떠 있는 서버를 쓰려면 `API_URL=http://127.0.0.1:4000 bash scripts/verify.sh`.
+- 임시 폴더가 다른 저장소 안에 있어도 영향받지 않도록 `GIT_CEILING_DIRECTORIES` 를 설정합니다.
+- 프론트엔드는 자동 테스트가 없으므로 `npx tsc --noEmit -p frontend/tsconfig.json` 과 `npm --prefix frontend run build` 로 확인합니다.
+
+## Agent / Harness 설정
+
+이 저장소는 AI Agent(Claude Code)로 개발했고, Agent 가 지켜야 할 규칙과 자동 검사를 저장소 안에 함께 둡니다.
+
+| 파일 | 역할 |
 | --- | --- |
-| 저장소 여부, 브랜치, 최신 커밋 | `git branch --show-current`, `git rev-parse HEAD`, `git log -1` |
-| 변경 파일 목록과 유형 | `git status --porcelain --untracked-files=all` |
-| tracked 파일 줄 수와 diff | `git diff --numstat HEAD`, `git diff HEAD -- <file>` |
-| untracked 파일 줄 수와 diff | 파일 줄 수(끝 개행 없는 파일 포함), 파일 내용 |
-| 입력 검증 | 저장소 밖 경로 · 저장소가 아닌 경로 → HTTP 400 |
+| [`AGENTS.md`](AGENTS.md) | Agent 작업 지침 본문. 프로젝트 목적, 구조, 개발 환경, 코딩 규칙(TypeScript strict, git 은 `execFile` 래퍼로만), 커밋 규칙(**커밋 전 verify 전부 PASS**, `feat`/`fix`/`docs`, API Key·`.env`·개인정보 커밋 금지) |
+| [`CLAUDE.md`](CLAUDE.md) | Claude Code 가 자동으로 읽는 파일. 내용은 `@AGENTS.md` 한 줄로, 지침 본문을 가져옵니다 (다른 Agent 도 같은 `AGENTS.md` 를 쓰도록) |
+| [`.claude/settings.json`](.claude/settings.json) — `permissions` | **허용**: `npm`, `git status/diff/log/add/commit`, `bash scripts/verify.sh` 는 묻지 않고 실행. **거부**: `git push`, `rm -rf`, `.env` 읽기 |
+| [`.claude/settings.json`](.claude/settings.json) — `PostToolUse` hook | Agent 가 파일을 수정(Edit/Write)할 때마다 [`.claude/hooks/typecheck.mjs`](.claude/hooks/typecheck.mjs) 가 해당 패키지(backend/frontend)만 `tsc --noEmit` 으로 검사. 타입 오류가 있으면 exit 2 로 Agent 에게 돌려줘 바로 고치게 함 |
+| [`.claude/skills/verify/SKILL.md`](.claude/skills/verify/SKILL.md) | `/verify` 스킬. `verify.sh` 를 실행하고 FAIL 이 나오면 섹션별 관련 코드, 원인 분류(구현 버그 / 테스트 픽스처 / 환경), 재현 방법, 보고 형식을 안내. "기대값을 바꿔 FAIL 을 없애지 말 것" 같은 금지 사항 포함 |
+| `.claude/settings.local.json` — **Stop hook** | `install-hook` 으로 설치되는 개인 설정 (`.gitignore` 로 커밋 제외). Agent 가 응답을 마칠 때마다 `cli.js hook` 이 작업 기록을 자동으로 남김. 이 저장소에도 설치해 CodeTracer 자신의 개발 과정을 기록했습니다 (dogfooding) |
 
-테스트 저장소에는 일반적인 수정 · 스테이징 · 삭제 · 추가 · untracked 외에 아래 경계 상황도 들어 있습니다.
-
-- intent-to-add(` A`), 병합 충돌(`UU`)
-- glob 문자가 든 파일명(`a[1].txt`), `..` 로 시작하는 파일명(`..foo.txt`)
-- 같은 경로가 `D ` 와 `??` 로 두 번 나오는 경우
-- 끝 개행이 없는 untracked 파일
-
-백엔드가 `http://127.0.0.1:4567` 에 없으면 빌드해서 임시로 띄우고, 끝나면 종료합니다. 이미 떠 있는 서버를 쓰려면 `API_URL=http://127.0.0.1:4000 bash scripts/verify.sh` 로 실행합니다.
+> 권한 규칙은 명령의 앞부분만 비교하므로 완전한 차단은 아닙니다 (예: `cat .env`). 안전망으로 이해해 주세요.
 
 ## API
 
-모든 응답은 JSON입니다. 오류는 `{ "error": "메시지" }` 와 HTTP 400(잘못된 입력) · 404(경로 없음) · 500(git 실행 실패) 중 하나로 옵니다.
+모든 응답은 JSON입니다. 오류는 `{ "error": "메시지" }` 와 HTTP 400(잘못된 입력) · 403(허용되지 않은 Origin) · 404(없음) · 415(JSON 아님) · 500(git 실행 실패)으로 옵니다.
 
 | 엔드포인트 | 설명 |
 | --- | --- |
 | `GET /api/repo?path=<dir>` | 저장소 여부, 브랜치, 최신 커밋 |
-| `GET /api/changes?path=<dir>` | 변경 파일 목록 |
+| `GET /api/changes?path=<dir>` | 변경 파일 목록 (`xy` = git 2글자 상태 코드, `status` = A/M/D/R/C/?) |
 | `GET /api/diff?path=<dir>&file=<path>[&xy=<code>]` | 파일 하나의 diff와 추가/삭제 줄 수 |
-| `POST /api/records` | 현재 변경을 작업 기록으로 저장 (선택: 테스트 실행) |
-| `GET /api/records?path=<dir>` | 작업 기록 목록 (최신순, patch 제외) |
-| `GET /api/records/:id?path=<dir>` | 작업 기록 하나 (patch 포함) |
-| `GET /api/tests/config?path=<dir>` | 테스트 명령 설정 여부 (실행하지 않음) |
-| `POST /api/tests/run` | 기록 없이 테스트만 실행 |
-
-`POST` 는 `Content-Type: application/json` 본문만 받고, `Origin` 헤더가 있으면 localhost 계열만 허용합니다(다른 사이트에서 명령 실행 방지). 위반 시 415 / 403.
+| `POST /api/records` | 현재 변경을 작업 기록으로 저장 `{ path, title, reason, runTests?, source? }` → 201 |
+| `GET /api/records?path=<dir>` | 작업 기록 목록 (최신순, `patch` 제외) |
+| `GET /api/records/:id?path=<dir>` | 작업 기록 하나 (`patch` 포함). 잘못된 id 400, 없으면 404 |
+| `GET /api/tests/config?path=<dir>` | 테스트 명령 설정 여부 `{ configured, testCommand, timeoutSec, error }` |
+| `POST /api/tests/run` | 기록 없이 테스트만 실행 `{ path }` → `{ test }` |
 
 <details>
-<summary><code>GET /api/repo</code></summary>
-
-```json
-{
-  "isRepo": true,
-  "path": "C:\\projects\\my-repo",
-  "root": "C:\\projects\\my-repo",
-  "branch": "main",
-  "detached": false,
-  "latestCommit": {
-    "hash": "3f2a…", "shortHash": "3f2a1b0",
-    "message": "fix: …", "author": "Kim", "email": "kim@example.com",
-    "date": "2026-11-27T10:00:00+09:00"
-  }
-}
-```
-
-- Git 저장소가 아니면 `{ "isRepo": false, "path": … }`
-- detached HEAD 이면 `branch: null`, `detached: true`
-- 커밋이 하나도 없으면 `latestCommit: null`
-
-</details>
-
-<details>
-<summary><code>GET /api/changes</code></summary>
-
-`git status --porcelain=v1 -z --untracked-files=all` 출력을 파싱합니다.
-
-```json
-{
-  "root": "…",
-  "changes": [
-    { "path": "src/a.ts", "xy": " M", "status": "M", "staged": false, "unstaged": true, "untracked": false },
-    { "path": "new.ts",   "xy": "??", "status": "?", "staged": false, "unstaged": false, "untracked": true }
-  ]
-}
-```
-
-| `status` | 의미 |
-| :---: | --- |
-| `A` | 추가 (intent-to-add ` A` 포함) |
-| `M` | 수정 |
-| `D` | 삭제 |
-| `R` | 이름 변경 (`origPath` 포함) |
-| `C` | 충돌 (`UU` `AA` `DD` `AU` `UA` `DU` `UD`) |
-| `?` | untracked |
-
-`xy` 는 git이 출력한 2글자 상태 코드 그대로입니다.
-
-</details>
-
-<details>
-<summary><code>GET /api/diff</code></summary>
-
-```json
-{ "file": "src/a.ts", "status": "M", "untracked": false, "binary": false,
-  "additions": 3, "deletions": 1, "diff": "diff --git a/src/a.ts b/src/a.ts\n…" }
-```
-
-- tracked 파일: `git diff HEAD -- <file>` (staged와 unstaged 변경을 모두 포함)
-- untracked 파일: `git diff --no-index /dev/null <file>` 로 "파일 전체 추가" diff를 만듭니다.
-- `xy` (선택): 같은 경로가 `D ` 와 `??` 처럼 두 항목으로 나올 때 어느 쪽 diff 인지 지정합니다. 생략하면 경로가 같은 첫 항목을 씁니다.
-- 줄 수는 `--numstat` 결과입니다. 바이너리 파일은 `binary: true`, 줄 수 0.
-- git 은 `--literal-pathspecs` 로 실행하므로 `a[1].txt` 같은 파일명이 glob 패턴으로 해석되지 않습니다.
-- 커밋이 없는 저장소에서는 빈 트리를 기준으로 비교합니다.
-- `..`, `../x` 처럼 저장소 밖을 가리키는 `file` 은 400으로 거부합니다.
-
-</details>
-
-<details>
-<summary><code>POST /api/records</code> · <code>GET /api/records</code> · <code>GET /api/records/:id</code></summary>
-
-요청 본문:
-
-```json
-{ "path": "C:\\projects\\my-repo", "title": "로그인 오류 수정", "reason": "세션 만료 시 …", "runTests": true, "source": "manual" }
-```
-
-- `title`, `reason`: 비어 있지 않은 문자열 (필수)
-- `runTests` (선택, 기본 false): `.codetracer.json` 의 테스트 명령을 실행해 결과를 기록에 붙입니다.
-- `source` (선택, 기본 `"manual"`): `"manual"` | `"agent-hook"`
-
-응답 (201, `GET /api/records/:id` 도 같은 형식):
+<summary>작업 기록 응답 예시</summary>
 
 ```json
 {
@@ -200,75 +286,31 @@ npm run verify           # = bash scripts/verify.sh  (Windows는 Git Bash에서 
 }
 ```
 
-- 기록은 대상 저장소의 `.git/codetracer/records/<id>.json` 에 저장됩니다. `.git` 안이라 `git status` 에 나오지 않고 커밋되지 않습니다.
-- `changes`, `patch` 는 기록 시점의 `/api/changes`, `/api/diff` 결과 스냅샷입니다. `patch` 가 1MB 를 넘으면 잘라내고 `truncated: true`.
-- `test` 는 `runTests: false` 이거나 테스트 명령이 없으면 `null` 입니다.
-- `GET /api/records` 는 `{ root, records }` 를 최신순으로 돌려주며, 각 항목에서 `patch` 만 빠집니다.
-- id 형식이 잘못되면 400, 없는 기록이면 404.
-
-</details>
-
-<details>
-<summary><code>GET /api/tests/config</code> · <code>POST /api/tests/run</code></summary>
-
-테스트 명령은 대상 저장소 루트의 `.codetracer.json` 에서 읽습니다.
-
-```json
-{ "testCommand": "npm test", "timeoutSec": 300 }
-```
-
-- 저장소 루트에서 셸(Windows는 `cmd.exe`, 그 외 `/bin/sh`)로 실행합니다. `timeoutSec`(기본 300초)을 넘기면 하위 프로세스까지 종료합니다.
-- `GET /api/tests/config` → `{ root, configured, testCommand, timeoutSec, error }`. 파일 형식이 잘못되면 `configured: false` 와 `error` 메시지.
-- `POST /api/tests/run` 본문 `{ "path": "…" }` → `{ root, test }`. 설정이 없으면 `test: null`.
-- `test` 결과: `command`, `exitCode`(시간 초과면 `null`), `passed`(`exitCode === 0`), `timedOut`, `durationMs`, `output`(stdout+stderr 마지막 200줄)
-
-</details>
-
-<details>
-<summary>CLI</summary>
-
-```bash
-npm --prefix backend run build
-node backend/dist/cli.js record --path <repo> --title <제목> --reason <이유> [--run-tests] [--source agent-hook]
-```
-
-저장된 기록 요약(patch 제외)을 JSON 으로 출력합니다. 종료 코드: 성공 0, 오류 1, 사용법 오류 2 (테스트가 실패해도 기록이 저장되면 0).
+- `source`: `"manual"`(직접 작성) | `"agent-hook"`(Claude Code 자동)
+- `test`: 테스트를 실행하지 않았으면 `null`. 시간 초과면 `exitCode: null`, `timedOut: true`
+- `truncated`: `patch` 가 1MB 를 넘어 잘렸는지 (줄 수는 항상 전체 기준)
 
 </details>
 
 ## 프로젝트 구조
 
 ```
-backend/
-  src/git.ts                    git 명령 실행과 출력 파싱 (repo / changes / diff)
-  src/server.ts                 Express 라우트
-frontend/
-  src/App.tsx                   경로 입력, 저장소 정보, 변경 목록, diff 패널
-  src/components/DiffView.tsx   unified diff 렌더링 (추가 초록 / 삭제 빨강, 줄 번호)
-  src/api.ts                    API 클라이언트와 타입
-scripts/verify.sh               API 검증 스크립트
-docs/screenshots/               README 실행 화면
+backend/                 Node.js + Express + TypeScript
+  src/git.ts             git 실행·파싱 (저장소 정보 / 변경 목록 / diff / 스냅샷)
+  src/records.ts         작업 기록 스냅샷·저장·목록·조회, 중복 판정
+  src/testRunner.ts      .codetracer.json 읽기, 테스트 실행 (시간 제한, 출력 200줄)
+  src/hook.ts            Claude Code Stop hook: transcript 해석, 중복 방지, hook.log
+  src/hookInstall.ts     install-hook / uninstall-hook
+  src/cli.ts             CLI: record | hook | install-hook | uninstall-hook
+  src/server.ts          API 라우트 + frontend/dist 정적 서빙
+frontend/                React + TypeScript + Vite
+  src/App.tsx            경로 입력, 저장소 정보, 탭(현재 변경 / 작업 기록)
+  src/components/        RecordForm, RecordsTab, TestResultView, DiffView
+  src/patch.ts           기록 patch 를 파일별 조각으로 나누기
+  src/api.ts             API 클라이언트와 타입 (backend 와 맞춤)
+scripts/verify.sh        git 결과와 비교하는 검증 스크립트
+docs/screenshots/        README 실행 화면 (데모 저장소: C:\Users\Public\ct-demo)
+.claude/                 Agent 하네스 (settings.json, hooks/, skills/verify)
+AGENTS.md, CLAUDE.md     Agent 작업 지침
+inspection.md            마일스톤 1 검사 보고서 (당시 기준 C1~C4)
 ```
-
-## 프로덕션 실행
-
-```bash
-npm run build      # backend/dist, frontend/dist 생성
-npm start          # http://127.0.0.1:4000 — 대시보드와 API 를 한 서버에서
-```
-
-백엔드가 `frontend/dist` 를 정적 서빙합니다. `frontend/dist` 가 없으면 API 만 제공합니다.
-
-## Claude Code 연동 (자동 기록)
-
-```bash
-npm run build
-node backend/dist/cli.js install-hook --path <대상 저장소>     # 제거: uninstall-hook
-```
-
-대상 저장소의 `.claude/settings.local.json` 에 Stop hook 을 추가합니다(기존 설정은 보존). 이후 그 저장소에서 Claude Code 가 응답을 마칠 때마다:
-
-- 마지막 사용자 요청(앞 60자 → 제목, 전문 → 이유)과 Agent 의 마지막 응답 요약으로 **작업 기록(source: Agent 자동)** 을 만듭니다.
-- 변경이 없거나 직전 기록과 같은 변경이면 기록하지 않습니다.
-- `.codetracer.json` 에 `"runTestsOnHook": true` 면 테스트도 실행합니다.
-- hook 은 실패해도 Claude Code 를 막지 않습니다. 결과와 오류는 `.git/codetracer/hook.log` 에 남습니다.
