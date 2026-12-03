@@ -2,20 +2,35 @@
 
 ## 프로젝트 목적
 
-로컬 Git 저장소 하나를 지정하면 **저장소 정보 → 변경 파일 목록 → 파일별 diff** 를 보여 주는 웹 대시보드.
-모든 결과는 git 명령 결과와 **정확히 일치**해야 한다. 기준값은 다음 명령이다.
+**AI(또는 사람)가 바꾼 코드 + 바꾼 이유 + 테스트 결과를 하나의 작업 기록(Record)으로** 남기고 보여 주는 도구.
+
+1. 변경 조회: 로컬 Git 저장소의 **저장소 정보 → 변경 파일 목록 → 파일별 diff** (웹 대시보드)
+2. 작업 기록: 기록 시점의 변경 목록·줄 수·전체 patch 를 스냅샷으로 떠서, 제목·이유·출처(manual / agent-hook)와 함께 저장
+3. 테스트 실행: 대상 저장소의 `.codetracer.json` `{ "testCommand": "...", "timeoutSec": 300 }` 명령을 실행해 결과를 기록에 붙임
+4. CLI: `node backend/dist/cli.js record ...` 로 기록 생성 (Claude Code Hook 에서 호출할 예정)
+
+변경 조회와 기록의 스냅샷은 git 명령 결과와 **정확히 일치**해야 한다. 기준값은 다음 명령이다.
 
 - 저장소 정보: `git branch --show-current`, `git log -1 --format=%H`
 - 변경 목록: `git status --porcelain --untracked-files=all`
 - 줄 수와 diff: `git diff --numstat HEAD`, `git diff HEAD -- <file>`. untracked 파일은 파일 전체를 추가 줄로 본다.
 
+기록은 대상 저장소의 `<git-dir>/codetracer/records/<id>.json` 에 저장한다. `.git` 안이라 `git status` 에 나오지 않고 커밋되지도 않는다.
+
 ## 구조
 
 ```
 backend/    Node.js + Express + TypeScript. git CLI 를 execFile 로 호출
-  src/git.ts        git 실행, 출력 파싱 (getRepoInfo / listChanges·classify / getFileDiff)
-  src/server.ts     라우트: /api/health, /api/repo, /api/changes, /api/diff
-frontend/   React + TypeScript + Vite (/api 는 Vite 프록시로 백엔드에 전달)
+  src/git.ts          git 실행, 출력 파싱 (getRepoInfo / listChanges·classify / getFileDiff / snapshotRepo)
+  src/records.ts      작업 기록 생성·목록·조회. id 형식 검증, patch 1MB 제한
+  src/testRunner.ts   .codetracer.json 읽기, 테스트 명령 실행 (timeout 시 프로세스 트리 종료, 출력 마지막 200줄)
+  src/cli.ts          CLI: record --path --title --reason [--run-tests] [--source agent-hook]
+  src/server.ts       라우트
+                        GET  /api/health, /api/repo, /api/changes, /api/diff
+                        POST /api/records, GET /api/records, GET /api/records/:id
+                        POST /api/tests/run
+                      POST 는 localhost Origin + JSON 본문만 허용 (다른 사이트에서 명령 실행 방지)
+frontend/   React + TypeScript + Vite (/api 는 Vite 프록시로 백엔드에 전달). 기록 화면은 아직 없음
   src/App.tsx                   경로 입력, 저장소 정보, 변경 목록, diff 패널
   src/components/DiffView.tsx   unified diff 렌더링
   src/api.ts                    API 클라이언트와 타입 (backend 타입과 맞춰 둘 것)

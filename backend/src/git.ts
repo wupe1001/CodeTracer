@@ -66,11 +66,17 @@ async function findRepoRoot(dir: string): Promise<string | null> {
   }
 }
 
-async function requireRepo(inputPath: string): Promise<string> {
+export async function requireRepo(inputPath: string): Promise<string> {
   const dir = requireDirectory(inputPath);
   const root = await findRepoRoot(dir);
   if (!root) throw new ApiError(`Git 저장소가 아닙니다: ${dir}`);
   return root;
+}
+
+/** 저장소의 .git 디렉터리 절대 경로 (worktree 이면 그 worktree 의 git 디렉터리) */
+export async function gitDirOf(root: string): Promise<string> {
+  const { stdout } = await git(root, ["rev-parse", "--absolute-git-dir"]);
+  return path.resolve(stdout.trim());
 }
 
 async function hasHead(root: string): Promise<boolean> {
@@ -245,7 +251,12 @@ export async function getFileDiff(inputPath: string, fileParam: string, xy = "")
   const changes = await listChanges(root);
   const matchesPath = (c: FileChange) => c.path === file || c.origPath === file;
   const change = (xy && changes.find((c) => matchesPath(c) && c.xy === xy)) || changes.find(matchesPath);
+  const base = (await hasHead(root)) ? "HEAD" : EMPTY_TREE;
+  return diffOne(root, base, change, file);
+}
 
+/** 변경 항목 하나(또는 목록에 없는 경로 file)의 diff 와 줄 수. base 는 HEAD 또는 빈 트리 */
+async function diffOne(root: string, base: string, change: FileChange | undefined, file: string): Promise<FileDiff> {
   let diffOut: string;
   let numstatOut: string;
 
@@ -256,7 +267,6 @@ export async function getFileDiff(inputPath: string, fileParam: string, xy = "")
     diffOut = (await git(root, ["diff", "--no-index", "--", "/dev/null", target], [0, 1])).stdout;
     numstatOut = (await git(root, ["diff", "--no-index", "--numstat", "--", "/dev/null", target], [0, 1])).stdout;
   } else {
-    const base = (await hasHead(root)) ? "HEAD" : EMPTY_TREE;
     // rename 이면 원래 경로도 pathspec 에 넣어야 rename 으로 인식된다
     const paths = change?.origPath ? [change.origPath, change.path] : [change?.path ?? file];
     diffOut = (await git(root, ["diff", base, "--", ...paths])).stdout;
@@ -274,4 +284,34 @@ export async function getFileDiff(inputPath: string, fileParam: string, xy = "")
     deletions: stats.deletions,
     diff: diffOut,
   };
+}
+
+// ---------------------------------------------------------------------------
+// 스냅샷: 작업 기록(Record)용으로 현재 저장소 상태 전체를 한 번에 수집
+// ---------------------------------------------------------------------------
+
+export interface ChangeSnapshot {
+  change: FileChange;
+  diff: FileDiff;
+}
+
+export interface RepoSnapshot {
+  root: string;
+  branch: string | null; // detached HEAD 이면 null
+  head: string | null; // 커밋이 없으면 null
+  items: ChangeSnapshot[]; // listChanges 순서
+}
+
+/** listChanges + 항목별 diffOne. /api/changes, /api/diff 와 같은 로직이라 결과가 일치한다 */
+export async function snapshotRepo(root: string): Promise<RepoSnapshot> {
+  const branch = (await git(root, ["branch", "--show-current"])).stdout.trim() || null;
+  const headExists = await hasHead(root);
+  const head = headExists ? (await git(root, ["rev-parse", "HEAD"])).stdout.trim() : null;
+  const base = headExists ? "HEAD" : EMPTY_TREE;
+
+  const items: ChangeSnapshot[] = [];
+  for (const change of await listChanges(root)) {
+    items.push({ change, diff: await diffOne(root, base, change, change.path) });
+  }
+  return { root, branch, head, items };
 }
