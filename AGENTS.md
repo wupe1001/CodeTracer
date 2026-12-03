@@ -6,8 +6,17 @@
 
 1. 변경 조회: 로컬 Git 저장소의 **저장소 정보 → 변경 파일 목록 → 파일별 diff** (웹 대시보드)
 2. 작업 기록: 기록 시점의 변경 목록·줄 수·전체 patch 를 스냅샷으로 떠서, 제목·이유·출처(manual / agent-hook)와 함께 저장
-3. 테스트 실행: 대상 저장소의 `.codetracer.json` `{ "testCommand": "...", "timeoutSec": 300 }` 명령을 실행해 결과를 기록에 붙임
-4. CLI: `node backend/dist/cli.js record ...` 로 기록 생성 (Claude Code Hook 에서 호출할 예정)
+3. 테스트 실행: 대상 저장소의 `.codetracer.json` `{ "testCommand": "...", "timeoutSec": 300, "runTestsOnHook": false }` 명령을 실행해 결과를 기록에 붙임
+4. AI Agent 연동: Claude Code **Stop hook** 이 응답마다 `cli.js hook` 을 불러 자동 기록 (source `agent-hook`)
+   - 제목 = 마지막 사용자 요청 앞 60자, 이유 = 요청 전문 + Agent 마지막 응답 앞부분 (transcript JSONL 에서 추출)
+   - 변경이 없거나 직전 기록과 changes·patch 가 같으면 기록하지 않음. 항상 exit 0, 결과·오류는 `<git-dir>/codetracer/hook.log`
+   - 설치/제거: `node backend/dist/cli.js install-hook|uninstall-hook --path <repo>` → 대상 저장소 `.claude/settings.local.json`
+   - **이 저장소에도 설치되어 있다 (dogfooding).** 이 저장소에서의 작업도 응답이 끝날 때마다 자동 기록된다.
+5. 프로덕션: `npm run build && npm start` → backend 가 `frontend/dist` 를 같은 포트(4000)에서 서빙
+
+`.codetracer.json` 도 다른 파일처럼 변경 목록·기록에 **포함한다** (제외하지 않음). 기준이 "git status 와 정확히 일치"이고,
+테스트 명령이 바뀌면 테스트 결과의 의미도 바뀌므로 기록에 남는 편이 맞다. 빼고 싶으면 대상 저장소의 `.gitignore` 에 넣으면 git status 와 함께 빠진다.
+반면 install-hook 이 만드는 `.claude/settings.local.json` 은 개인 설정이므로 `.git/info/exclude` 에 넣어 git status 에서 뺀다.
 
 변경 조회와 기록의 스냅샷은 git 명령 결과와 **정확히 일치**해야 한다. 기준값은 다음 명령이다.
 
@@ -22,14 +31,17 @@
 ```
 backend/    Node.js + Express + TypeScript. git CLI 를 execFile 로 호출
   src/git.ts          git 실행, 출력 파싱 (getRepoInfo / listChanges·classify / getFileDiff / snapshotRepo)
-  src/records.ts      작업 기록 생성·목록·조회. id 형식 검증, patch 1MB 제한
+  src/records.ts      작업 기록 스냅샷(takeSnapshot)·저장·목록·조회, 중복 판정(sameChanges). id 형식 검증, patch 1MB 제한
   src/testRunner.ts   .codetracer.json 읽기, 테스트 명령 실행 (timeout 시 프로세스 트리 종료, 출력 마지막 200줄)
-  src/cli.ts          CLI: record --path --title --reason [--run-tests] [--source agent-hook]
+  src/hook.ts         Claude Code Stop hook: transcript 에서 요청/응답 추출, 중복 방지, hook.log
+  src/hookInstall.ts  install-hook / uninstall-hook (settings.local.json 병합, .git/info/exclude)
+  src/cli.ts          CLI: record | hook | install-hook | uninstall-hook
   src/server.ts       라우트
                         GET  /api/health, /api/repo, /api/changes, /api/diff
                         POST /api/records, GET /api/records, GET /api/records/:id
-                        POST /api/tests/run
+                        GET  /api/tests/config, POST /api/tests/run
                       POST 는 localhost Origin + JSON 본문만 허용 (다른 사이트에서 명령 실행 방지)
+                      frontend/dist 가 있으면 정적 서빙 (/api 외 GET 은 index.html)
 frontend/   React + TypeScript + Vite (/api 는 Vite 프록시로 백엔드에 전달)
   src/App.tsx                         경로 입력, 저장소 정보, 탭("현재 변경" / "작업 기록"), 변경 목록, diff 패널
   src/components/RecordForm.tsx       작업 기록 남기기 폼, 테스트만 실행
@@ -49,6 +61,9 @@ docs/screenshots/   README 실행 화면
 - 셸 명령은 **Git Bash** 기준으로 작성한다. `bash` 가 WSL(`C:\Windows\System32\bash.exe`)로 잡히면 `node` 를 못 찾아 verify 가 실패한다.
 - 설치: `npm run install:all`
 - 실행: `npm run dev:backend` (127.0.0.1:4000), `npm run dev:frontend` (localhost:5173)
+- 프로덕션: `npm run build && npm start` → http://127.0.0.1:4000 (대시보드 + API)
+- Stop hook 은 `backend/dist/cli.js` 를 실행하므로, backend 소스를 고친 뒤에는 `npm --prefix backend run build` 를 해야 hook 에 반영된다.
+  hook 이 이상하면 `.git/codetracer/hook.log` 를 먼저 본다.
 - 타입 검사: `npx tsc --noEmit -p backend/tsconfig.json`, `npx tsc --noEmit -p frontend/tsconfig.json`
   - `.claude/settings.json` 의 PostToolUse hook 이 backend/frontend 파일 수정 후 자동으로 실행한다.
 

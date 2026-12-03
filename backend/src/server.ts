@@ -1,5 +1,7 @@
 import cors from "cors";
 import express, { NextFunction, Request, Response } from "express";
+import fs from "fs";
+import path from "path";
 import { ApiError, getChanges, getFileDiff, getRepoInfo } from "./git";
 import { createRecord, getRecord, listRecords, runTestsOnly } from "./records";
 import { getTestConfigStatus } from "./testRunner";
@@ -78,6 +80,21 @@ app.post(
   handle((req) => runTestsOnly(str(body(req).path))),
 );
 
+// 없는 API 는 HTML 이 아니라 JSON 404
+app.use("/api", (req, res) => {
+  res.status(404).json({ error: `없는 API 입니다: ${req.method} ${req.originalUrl}` });
+});
+
+// 프로덕션: 빌드된 대시보드(frontend/dist)를 같은 서버에서 정적 서빙. 없으면(개발 모드) API 만 제공
+const FRONTEND_DIST = path.resolve(process.env.CODETRACER_FRONTEND_DIST ?? path.join(__dirname, "..", "..", "frontend", "dist"));
+const INDEX_HTML = path.join(FRONTEND_DIST, "index.html");
+const hasDashboard = fs.existsSync(INDEX_HTML);
+if (hasDashboard) {
+  app.use(express.static(FRONTEND_DIST, { index: "index.html" }));
+  // 클라이언트 라우팅 대비: /api 가 아닌 GET 은 모두 index.html
+  app.get("*", (_req, res) => res.sendFile(INDEX_HTML));
+}
+
 // 잘못된 JSON 본문 등 express 단계의 오류도 { error } 형식으로
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   void _next;
@@ -90,4 +107,9 @@ const HOST = process.env.HOST ?? "127.0.0.1"; // 로컬 파일 시스템을 읽�
 
 app.listen(PORT, HOST, () => {
   console.log(`[CodeTracer] backend listening on http://${HOST}:${PORT}`);
+  console.log(
+    hasDashboard
+      ? `[CodeTracer] dashboard: http://${HOST}:${PORT}/  (${FRONTEND_DIST})`
+      : `[CodeTracer] frontend/dist 가 없어 API 만 제공합니다. 대시보드: npm run build 후 다시 시작하거나 npm run dev:frontend`,
+  );
 });

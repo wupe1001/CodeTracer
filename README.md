@@ -250,12 +250,25 @@ scripts/verify.sh               API 검증 스크립트
 docs/screenshots/               README 실행 화면
 ```
 
-<details>
-<summary>프로덕션 빌드</summary>
+## 프로덕션 실행
 
 ```bash
-npm run build                # backend/dist, frontend/dist 생성
-cd backend && npm start      # node dist/server.js
+npm run build      # backend/dist, frontend/dist 생성
+npm start          # http://127.0.0.1:4000 — 대시보드와 API 를 한 서버에서
 ```
 
-</details>
+백엔드가 `frontend/dist` 를 정적 서빙합니다. `frontend/dist` 가 없으면 API 만 제공합니다.
+
+## Claude Code 연동 (자동 기록)
+
+```bash
+npm run build
+node backend/dist/cli.js install-hook --path <대상 저장소>     # 제거: uninstall-hook
+```
+
+대상 저장소의 `.claude/settings.local.json` 에 Stop hook 을 추가합니다(기존 설정은 보존). 이후 그 저장소에서 Claude Code 가 응답을 마칠 때마다:
+
+- 마지막 사용자 요청(앞 60자 → 제목, 전문 → 이유)과 Agent 의 마지막 응답 요약으로 **작업 기록(source: Agent 자동)** 을 만듭니다.
+- 변경이 없거나 직전 기록과 같은 변경이면 기록하지 않습니다.
+- `.codetracer.json` 에 `"runTestsOnHook": true` 면 테스트도 실행합니다.
+- hook 은 실패해도 Claude Code 를 막지 않습니다. 결과와 오류는 `.git/codetracer/hook.log` 에 남습니다.

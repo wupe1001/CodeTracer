@@ -110,6 +110,11 @@ else
   fi
   echo "▶ 백엔드 빌드 및 임시 실행 (port $PORT)"
   (cd "$ROOT_DIR/backend" && npm run build --silent) || { echo "backend 빌드 실패" >&2; exit 2; }
+  # 프로덕션 정적 서빙 검사용: 서버는 시작할 때 frontend/dist 유무를 보므로 먼저 빌드해 둔다
+  if [ ! -f "$ROOT_DIR/frontend/dist/index.html" ] && [ -d "$ROOT_DIR/frontend/node_modules" ]; then
+    echo "▶ 프론트엔드 빌드 (frontend/dist 없음)"
+    (cd "$ROOT_DIR/frontend" && npm run build --silent >/dev/null) || { echo "frontend 빌드 실패" >&2; exit 2; }
+  fi
   PORT="$PORT" node "$ROOT_DIR/backend/dist/server.js" >"$WORK/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 40); do
@@ -395,6 +400,134 @@ check "patch 1MB 초과 → truncated=true, patch ≤ 1MB" "true true" \
   "$(echo "$BIG" | json 'o.truncated + " " + (Buffer.byteLength(o.patch, "utf8") <= 1048576)')"
 check "잘려도 changes 줄 수는 전체 (big.txt = $(line_count "$TREPO/big.txt"))" "$(line_count "$TREPO/big.txt")" \
   "$(echo "$BIG" | json "(o.changes.find(c => c.path === 'big.txt') || {}).additions")"
+echo
+
+# ----------------------------------------------------------------------------- 8. Claude Code Hook
+echo "[8] Claude Code Stop hook 자동 기록 — cli.js hook"
+HREPO="$WORK/hook-repo"
+mkdir -p "$HREPO"
+H() { git -C "$HREPO" -c core.quotepath=false "$@"; }
+H init -q
+H config user.name "CodeTracer Verify"
+H config user.email "verify@example.com"
+H config core.autocrlf false
+printf 'base\n' > "$HREPO/app.txt"
+H add -A && H commit -q -m "hook repo"
+NHREPO="$(native_path "$HREPO")"
+HOOK_LOG="$(H rev-parse --absolute-git-dir)/codetracer/hook.log"
+
+# 가짜 transcript (Claude Code JSONL 형식). 마지막 사용자 요청 뒤에 tool_result·메타 줄이 섞여 있다
+TRANSCRIPT="$WORK/transcript.jsonl"
+REQ="로그인 실패 시 에러 메시지가 화면에 안 보이는 문제를 고쳐줘. 원인을 확인하고 테스트도 추가해 줘. 이 문장은 제목 60자 자르기를 확인하려고 일부러 길게 씁니다."
+node -e '
+  const [file, req] = process.argv.slice(1);
+  const L = (o) => JSON.stringify(o);
+  const lines = [
+    L({ type: "user", message: { role: "user", content: "이전 요청: README 고쳐줘" } }),
+    L({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "이전 응답" }] } }),
+    L({ type: "user", message: { role: "user", content: [{ type: "text", text: req }] } }),
+    L({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "원인을 찾는 중입니다." }, { type: "tool_use", id: "t1", name: "Edit", input: {} }] } }),
+    L({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } }),
+    L({ type: "user", isMeta: true, message: { role: "user", content: "<system-reminder>메타</system-reminder>" } }),
+    L({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "FINAL_RESPONSE 에러 메시지 렌더링을 고치고 테스트를 추가했습니다." }] } }),
+  ];
+  require("fs").writeFileSync(file, lines.join("\n") + "\n");' "$(native_path "$TRANSCRIPT")" "$REQ"
+
+HOOK_JSON="$(jobj session_id verify transcript_path "$(native_path "$TRANSCRIPT")" cwd "$NHREPO" hook_event_name Stop stop_hook_active false)"
+# run_hook <stdin> : 종료 코드 출력 (다른 디렉터리에서 실행해 cwd 폴백으로 엉뚱한 저장소에 기록되지 않는지도 함께 확인)
+run_hook() { (cd "$WORK" && printf '%s' "$1" | node "$CLI" hook >/dev/null 2>&1; echo $?); }
+hook_count() { curl -sS -G "$API/api/records" --data-urlencode "path=$NHREPO" | json 'o.records.length'; }
+hook_latest() { curl -sS -G "$API/api/records" --data-urlencode "path=$NHREPO" | json "$1"; }
+
+check "변경 없음 → exit 0, 기록 안 만듦" "0 0" "$(run_hook "$HOOK_JSON") $(hook_count)"
+check "hook.log 에 no-changes 기록" "yes" "$(grep -q 'no-changes' "$HOOK_LOG" 2>/dev/null && echo yes || echo no)"
+
+printf 'base\nfix 1\n' > "$HREPO/app.txt"
+check "변경 있음 → exit 0, agent-hook 기록 1건" "0 1 agent-hook" "$(run_hook "$HOOK_JSON") $(hook_count) $(hook_latest 'o.records[0].source')"
+EXPECTED_TITLE="$(node -e 'const c = Array.from(process.argv[1].replace(/\s+/g, " ").trim()); process.stdout.write(c.length > 60 ? c.slice(0, 60).join("") + "…" : c.join(""))' "$REQ")"
+check "title = 마지막 사용자 요청 앞 60자" "$EXPECTED_TITLE" "$(hook_latest 'o.records[0].title')"
+check "reason = 요청 전문 + Agent 마지막 응답 (이전 요청·tool_result 제외)" "true true false" \
+  "$(hook_latest "[o.records[0].reason.includes($(node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$REQ")), o.records[0].reason.includes('FINAL_RESPONSE'), o.records[0].reason.includes('이전 요청')].join(' ')")"
+check "hook 기록 changes = git status --porcelain -uall" "$(H status --porcelain --untracked-files=all | LC_ALL=C sort)" \
+  "$(hook_latest 'o.records[0].changes.map(c => c.xy + " " + c.path).join("\n")' | LC_ALL=C sort)"
+check "같은 변경으로 다시 → exit 0, 기록 그대로 1건 (중복 방지)" "0 1" "$(run_hook "$HOOK_JSON") $(hook_count)"
+check "hook.log 에 duplicate 기록" "yes" "$(grep -q 'duplicate' "$HOOK_LOG" 2>/dev/null && echo yes || echo no)"
+printf 'base\nfix 2\n' > "$HREPO/app.txt"
+check "변경이 달라지면 → 기록 2건" "0 2" "$(run_hook "$HOOK_JSON") $(hook_count)"
+
+check "잘못된 입력: JSON 아님 → exit 0, 기록 그대로" "0 2" "$(run_hook 'not json {') $(hook_count)"
+check "잘못된 입력: 빈 stdin → exit 0" "0" "$(run_hook '')"
+check "잘못된 입력: 없는 cwd → exit 0" "0" "$(run_hook "$(jobj cwd "$NHREPO/does-not-exist" transcript_path x)")"
+check "잘못된 입력: 저장소가 아닌 cwd → exit 0" "0" "$(run_hook "$(jobj cwd "$NNOREPO")")"
+printf 'base\nfix 3\n' > "$HREPO/app.txt"
+check "transcript 파일 없음 → exit 0, 대체 제목으로 기록 + hook.log 경고" "0 3 Claude Code 작업 (요청을 찾지 못함) yes" \
+  "$(run_hook "$(jobj cwd "$NHREPO" transcript_path "$NHREPO/no-such-transcript.jsonl")") $(hook_count) $(hook_latest 'o.records[0].title') $(grep -q 'warn' "$HOOK_LOG" && echo yes || echo no)"
+
+# runTestsOnHook
+CMD_HOOK_FAIL='node -e "process.exit(4)"'
+set_test_config "$HREPO" "$CMD_HOOK_FAIL" 60
+check "runTestsOnHook 없음 → 테스트 안 함 (test = null)" "null" \
+  "$(printf 'base\nfix 4\n' > "$HREPO/app.txt"; run_hook "$HOOK_JSON" >/dev/null; hook_latest 'JSON.stringify(o.records[0].test)')"
+node -e 'const f = process.argv[1], c = JSON.parse(require("fs").readFileSync(f, "utf8")); c.runTestsOnHook = true; require("fs").writeFileSync(f, JSON.stringify(c))' "$NHREPO/.codetracer.json"
+printf 'base\nfix 5\n' > "$HREPO/app.txt"
+EXP="$(expected_exit "$HREPO" "$CMD_HOOK_FAIL")"
+check "runTestsOnHook=true → 테스트 실행, exitCode = 셸 실행 결과($EXP)" "0 $EXP false" \
+  "$(run_hook "$HOOK_JSON") $(hook_latest 'o.records[0].test && (o.records[0].test.exitCode + " " + o.records[0].test.passed)')"
+echo
+
+# ----------------------------------------------------------------------------- 9. install-hook
+echo "[9] install-hook / uninstall-hook"
+IREPO="$WORK/install-repo"
+mkdir -p "$IREPO/.claude"
+git -C "$IREPO" init -q
+NIREPO="$(native_path "$IREPO")"
+ORIGINAL_SETTINGS='{"permissions":{"allow":["Bash(ls)"]},"model":"keep-me","hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo other-stop-hook"}]}],"PostToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"echo post"}]}]}}'
+printf '%s' "$ORIGINAL_SETTINGS" > "$IREPO/.claude/settings.local.json"
+SETTINGS="$NIREPO/.claude/settings.local.json"
+settings_eval() { node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const ours = (s.hooks?.Stop ?? []).flatMap(g => g.hooks ?? []).filter(h => /cli\.js"?\s+hook\s*$/.test(h.command ?? "")); process.stdout.write(String(new Function("s", "ours", "return (" + process.argv[2] + ")")(s, ours)))' "$SETTINGS" "$1"; }
+
+node "$CLI" install-hook --path "$NIREPO" >/dev/null; INSTALL_EXIT=$?
+check "install-hook → exit 0, CodeTracer Stop hook 1개" "0 1" "$INSTALL_EXIT $(settings_eval 'ours.length')"
+check "기존 설정 보존 (permissions, model, 다른 Stop hook, PostToolUse)" "true" \
+  "$(settings_eval 's.permissions.allow[0] === "Bash(ls)" && s.model === "keep-me" && s.hooks.PostToolUse[0].hooks[0].command === "echo post" && s.hooks.Stop.some(g => g.hooks.some(h => h.command === "echo other-stop-hook"))')"
+HOOK_SCRIPT="$(settings_eval 'ours[0].command.match(/"([^"]+cli\.js)"/)[1]')"
+check "hook 명령의 cli.js 경로 = 절대 경로이고 실제로 존재" "true" \
+  "$(node -e 'const p = require("path"), f = process.argv[1]; process.stdout.write(String(p.isAbsolute(f) && require("fs").existsSync(f)))' "$HOOK_SCRIPT")"
+node "$CLI" install-hook --path "$NIREPO" >/dev/null
+check "두 번 설치해도 CodeTracer hook 은 1개" "1" "$(settings_eval 'ours.length')"
+check "settings.local.json 이 git status 에 안 나옴 (.git/info/exclude)" "" \
+  "$(git -C "$IREPO" status --porcelain --untracked-files=all | grep 'settings.local.json')"
+
+# 설치된 명령을 Claude Code 처럼 bash 로 실행 → 기록 생성
+HOOK_CMD="$(settings_eval 'ours[0].command')"
+printf 'x\n' > "$IREPO/new.txt"
+(cd "$IREPO" && printf '%s' "$(jobj cwd "$NIREPO" transcript_path "$(native_path "$TRANSCRIPT")")" | bash -c "$HOOK_CMD"); BASH_HOOK_EXIT=$?
+check "설치된 hook 명령을 bash 로 실행 → exit 0, agent-hook 기록 생성" "0 agent-hook" \
+  "$BASH_HOOK_EXIT $(curl -sS -G "$API/api/records" --data-urlencode "path=$NIREPO" | json '(o.records[0] || {}).source')"
+
+node "$CLI" uninstall-hook --path "$NIREPO" >/dev/null
+check "uninstall-hook → 설치 전 설정과 동일" "$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1])))' "$ORIGINAL_SETTINGS")" \
+  "$(settings_eval 'JSON.stringify(s)')"
+
+printf '{ broken json' > "$IREPO/.claude/settings.local.json"
+node "$CLI" install-hook --path "$NIREPO" >/dev/null 2>&1; BROKEN_EXIT=$?
+check "설정 파일이 깨져 있으면 install-hook 실패(exit 1)하고 파일을 건드리지 않음" "1 { broken json" \
+  "$BROKEN_EXIT $(cat "$IREPO/.claude/settings.local.json")"
+echo
+
+# ----------------------------------------------------------------------------- 10. 프로덕션 정적 서빙
+echo "[10] 프로덕션 실행 — backend 가 frontend/dist 서빙"
+INDEX_FILE="$ROOT_DIR/frontend/dist/index.html"
+if [ -f "$INDEX_FILE" ]; then
+  check "GET / = frontend/dist/index.html" "$(cat "$INDEX_FILE")" "$(curl -sS "$API/")"
+  check "GET /records (클라이언트 경로) = index.html" "$(cat "$INDEX_FILE")" "$(curl -sS "$API/records")"
+  ASSET="$(grep -o 'assets/[^"]*\.js' "$INDEX_FILE" | head -1)"
+  check "번들 JS 정적 파일 → HTTP 200" "200" "$(get_status "/$ASSET")"
+else
+  fail "frontend/dist/index.html 없음 — 'npm --prefix frontend install' 후 다시 실행하세요"
+fi
+check "없는 API → HTTP 404 (JSON)" "404 true" \
+  "$(curl -s -o "$WORK/nf.json" -w '%{http_code}' "$API/api/no-such-endpoint") $(json 'typeof o.error === "string"' < "$WORK/nf.json")"
 echo
 
 # ----------------------------------------------------------------------------- 결과

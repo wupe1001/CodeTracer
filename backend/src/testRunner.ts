@@ -13,6 +13,8 @@ const OUTPUT_BUFFER_CHARS = 1024 * 1024;
 export interface TestConfig {
   testCommand: string;
   timeoutSec: number;
+  /** Claude Code Stop hook 으로 자동 기록할 때도 테스트를 실행할지 (기본 false) */
+  runTestsOnHook: boolean;
 }
 
 export interface TestResult {
@@ -37,7 +39,10 @@ export function loadTestConfig(root: string): TestConfig | null {
   }
   if (!parsed || typeof parsed !== "object") throw new ApiError(`${CONFIG_FILE} 은 JSON 객체여야 합니다.`);
 
-  const { testCommand, timeoutSec } = parsed as Record<string, unknown>;
+  const { testCommand, timeoutSec, runTestsOnHook } = parsed as Record<string, unknown>;
+  if (runTestsOnHook !== undefined && typeof runTestsOnHook !== "boolean") {
+    throw new ApiError(`${CONFIG_FILE} 의 runTestsOnHook 은 true / false 여야 합니다.`);
+  }
   if (testCommand === undefined || testCommand === null || testCommand === "") return null;
   if (typeof testCommand !== "string") throw new ApiError(`${CONFIG_FILE} 의 testCommand 는 문자열이어야 합니다.`);
 
@@ -48,7 +53,7 @@ export function loadTestConfig(root: string): TestConfig | null {
     }
     timeout = timeoutSec;
   }
-  return { testCommand, timeoutSec: timeout };
+  return { testCommand, timeoutSec: timeout, runTestsOnHook: runTestsOnHook === true };
 }
 
 /** 셸이 띄운 하위 프로세스까지 함께 종료 */
