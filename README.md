@@ -92,6 +92,13 @@ npm run verify           # = bash scripts/verify.sh  (Windows는 Git Bash에서 
 | `GET /api/repo?path=<dir>` | 저장소 여부, 브랜치, 최신 커밋 |
 | `GET /api/changes?path=<dir>` | 변경 파일 목록 |
 | `GET /api/diff?path=<dir>&file=<path>[&xy=<code>]` | 파일 하나의 diff와 추가/삭제 줄 수 |
+| `POST /api/records` | 현재 변경을 작업 기록으로 저장 (선택: 테스트 실행) |
+| `GET /api/records?path=<dir>` | 작업 기록 목록 (최신순, patch 제외) |
+| `GET /api/records/:id?path=<dir>` | 작업 기록 하나 (patch 포함) |
+| `GET /api/tests/config?path=<dir>` | 테스트 명령 설정 여부 (실행하지 않음) |
+| `POST /api/tests/run` | 기록 없이 테스트만 실행 |
+
+`POST` 는 `Content-Type: application/json` 본문만 받고, `Origin` 헤더가 있으면 localhost 계열만 허용합니다(다른 사이트에서 명령 실행 방지). 위반 시 415 / 403.
 
 <details>
 <summary><code>GET /api/repo</code></summary>
@@ -160,6 +167,72 @@ npm run verify           # = bash scripts/verify.sh  (Windows는 Git Bash에서 
 - git 은 `--literal-pathspecs` 로 실행하므로 `a[1].txt` 같은 파일명이 glob 패턴으로 해석되지 않습니다.
 - 커밋이 없는 저장소에서는 빈 트리를 기준으로 비교합니다.
 - `..`, `../x` 처럼 저장소 밖을 가리키는 `file` 은 400으로 거부합니다.
+
+</details>
+
+<details>
+<summary><code>POST /api/records</code> · <code>GET /api/records</code> · <code>GET /api/records/:id</code></summary>
+
+요청 본문:
+
+```json
+{ "path": "C:\\projects\\my-repo", "title": "로그인 오류 수정", "reason": "세션 만료 시 …", "runTests": true, "source": "manual" }
+```
+
+- `title`, `reason`: 비어 있지 않은 문자열 (필수)
+- `runTests` (선택, 기본 false): `.codetracer.json` 의 테스트 명령을 실행해 결과를 기록에 붙입니다.
+- `source` (선택, 기본 `"manual"`): `"manual"` | `"agent-hook"`
+
+응답 (201, `GET /api/records/:id` 도 같은 형식):
+
+```json
+{
+  "id": "20261203T101530123Z-a1b2c3",
+  "createdAt": "2026-12-03T10:15:30.123Z",
+  "title": "로그인 오류 수정",
+  "reason": "세션 만료 시 …",
+  "source": "manual",
+  "repo": { "branch": "main", "head": "3f2a…" },
+  "changes": [{ "path": "src/a.ts", "xy": " M", "status": "M", "additions": 3, "deletions": 1 }],
+  "patch": "diff --git a/src/a.ts b/src/a.ts\n…",
+  "truncated": false,
+  "test": { "command": "npm test", "exitCode": 0, "passed": true, "timedOut": false, "durationMs": 4210, "output": "…" }
+}
+```
+
+- 기록은 대상 저장소의 `.git/codetracer/records/<id>.json` 에 저장됩니다. `.git` 안이라 `git status` 에 나오지 않고 커밋되지 않습니다.
+- `changes`, `patch` 는 기록 시점의 `/api/changes`, `/api/diff` 결과 스냅샷입니다. `patch` 가 1MB 를 넘으면 잘라내고 `truncated: true`.
+- `test` 는 `runTests: false` 이거나 테스트 명령이 없으면 `null` 입니다.
+- `GET /api/records` 는 `{ root, records }` 를 최신순으로 돌려주며, 각 항목에서 `patch` 만 빠집니다.
+- id 형식이 잘못되면 400, 없는 기록이면 404.
+
+</details>
+
+<details>
+<summary><code>GET /api/tests/config</code> · <code>POST /api/tests/run</code></summary>
+
+테스트 명령은 대상 저장소 루트의 `.codetracer.json` 에서 읽습니다.
+
+```json
+{ "testCommand": "npm test", "timeoutSec": 300 }
+```
+
+- 저장소 루트에서 셸(Windows는 `cmd.exe`, 그 외 `/bin/sh`)로 실행합니다. `timeoutSec`(기본 300초)을 넘기면 하위 프로세스까지 종료합니다.
+- `GET /api/tests/config` → `{ root, configured, testCommand, timeoutSec, error }`. 파일 형식이 잘못되면 `configured: false` 와 `error` 메시지.
+- `POST /api/tests/run` 본문 `{ "path": "…" }` → `{ root, test }`. 설정이 없으면 `test: null`.
+- `test` 결과: `command`, `exitCode`(시간 초과면 `null`), `passed`(`exitCode === 0`), `timedOut`, `durationMs`, `output`(stdout+stderr 마지막 200줄)
+
+</details>
+
+<details>
+<summary>CLI</summary>
+
+```bash
+npm --prefix backend run build
+node backend/dist/cli.js record --path <repo> --title <제목> --reason <이유> [--run-tests] [--source agent-hook]
+```
+
+저장된 기록 요약(patch 제외)을 JSON 으로 출력합니다. 종료 코드: 성공 0, 오류 1, 사용법 오류 2 (테스트가 실패해도 기록이 저장되면 0).
 
 </details>
 

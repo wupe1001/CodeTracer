@@ -345,10 +345,19 @@ T add -A && T commit -q -m "test repo"
 NTREPO="$(native_path "$TREPO")"
 run_tests() { post /api/tests/run "$(jobj path "$NTREPO")"; }
 
+test_config() { curl -sS -G "$API/api/tests/config" --data-urlencode "path=$NTREPO"; }
+
 check "설정 파일 없음 → test = null (생략)" "null" "$(run_tests | json 'JSON.stringify(o.test)')"
+check "설정 파일 없음 → GET /api/tests/config configured=false" "false null" \
+  "$(test_config | json 'o.configured + " " + o.error')"
+printf '{ not json' > "$TREPO/.codetracer.json"
+check "설정 파일 형식 오류 → configured=false, error 있음" "false true" \
+  "$(test_config | json 'o.configured + " " + (typeof o.error === "string" && o.error.length > 0)')"
 
 CMD_PASS="node -e \"for(let i=1;i<=300;i++)console.log('line'+i)\""
 set_test_config "$TREPO" "$CMD_PASS" 60
+check "설정 파일 있음 → configured=true, testCommand·timeoutSec 일치" "true|$CMD_PASS|60" \
+  "$(test_config | json 'o.configured + "|" + o.testCommand + "|" + o.timeoutSec')"
 EXP="$(expected_exit "$TREPO" "$CMD_PASS")"
 RES="$(run_tests)"
 check "성공 명령 → exitCode = 셸 실행 결과($EXP), passed=true, timedOut=false" "$EXP true false" \

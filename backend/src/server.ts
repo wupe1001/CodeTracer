@@ -2,6 +2,7 @@ import cors from "cors";
 import express, { NextFunction, Request, Response } from "express";
 import { ApiError, getChanges, getFileDiff, getRepoInfo } from "./git";
 import { createRecord, getRecord, listRecords, runTestsOnly } from "./records";
+import { getTestConfigStatus } from "./testRunner";
 
 const app = express();
 app.use(cors());
@@ -69,7 +70,8 @@ app.post(
 app.get("/api/records", handle((req) => listRecords(q(req, "path"))));
 app.get("/api/records/:id", handle((req) => getRecord(q(req, "path"), req.params.id)));
 
-// 테스트만 실행
+// 테스트 설정 확인 / 테스트만 실행
+app.get("/api/tests/config", handle((req) => getTestConfigStatus(q(req, "path"))));
 app.post(
   "/api/tests/run",
   localOnly,

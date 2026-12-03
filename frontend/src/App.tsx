@@ -1,23 +1,13 @@
 import { FormEvent, useRef, useState } from "react";
-import { api, ChangeKind, FileChange, FileDiff, RepoInfo } from "./api";
+import { api, FileChange, FileDiff, RepoInfo, WorkRecord } from "./api";
 import DiffView from "./components/DiffView";
+import RecordForm from "./components/RecordForm";
+import RecordsTab from "./components/RecordsTab";
+import { changeKey, KIND_LABEL, kindClass } from "./kinds";
 
 const LAST_PATH_KEY = "codetracer:lastPath";
 
-const KIND_LABEL: Record<ChangeKind, string> = {
-  A: "추가 — 새로운 부채",
-  M: "수정 — 고쳤다고 믿는 중",
-  D: "삭제 — 드물게 옳은 결정",
-  R: "이름 변경 — 본질은 그대로",
-  C: "충돌 — 두 진실이 맞섰다",
-  "?": "추적되지 않음 — 아직 아무도 모름",
-};
-
-/** 배지 CSS 클래스 ("?" 는 클래스 이름에 쓸 수 없으므로 별도 이름) */
-const kindClass = (k: ChangeKind) => (k === "?" ? "kind-untracked" : `kind-${k}`);
-
-/** 같은 경로가 "D " 와 "??" 로 두 번 나올 수 있으므로 항목 식별은 xy + 경로 */
-const changeKey = (c: FileChange) => `${c.xy}\0${c.path}`;
+type Tab = "changes" | "records";
 
 const TODAY = new Date().toLocaleDateString("ko-KR", {
   year: "numeric",
@@ -54,6 +44,10 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [diffLoading, setDiffLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("changes");
+  const [recordId, setRecordId] = useState<string | null>(null);
+  /** 재조사·기록 저장 때 올려서 기록 목록과 테스트 설정을 다시 읽게 한다 */
+  const [reloadToken, setReloadToken] = useState(0);
 
   // 요청 순번: 응답이 도착했을 때 순번이 최신이 아니면(그사이 새 요청이 나갔으면) 무시한다
   const loadSeq = useRef(0);
@@ -62,6 +56,8 @@ export default function App() {
   async function load(path: string) {
     const id = ++loadSeq.current;
     diffSeq.current++; // 진행 중인 diff 요청 응답도 무효화
+    if (path !== repoPath) setRecordId(null); // 다른 저장소면 열린 기록 닫기
+    setReloadToken((n) => n + 1);
     setLoading(true);
     setDiffLoading(false);
     setError(null);
@@ -113,6 +109,13 @@ export default function App() {
   function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (input.trim()) load(input.trim());
+  }
+
+  /** 기록 저장 성공 → "작업 기록" 탭으로 가서 방금 만든 기록 열기 */
+  function onRecordSaved(record: WorkRecord) {
+    setReloadToken((n) => n + 1);
+    setRecordId(record.id);
+    setTab("records");
   }
 
   return (
@@ -205,6 +208,40 @@ export default function App() {
       )}
 
       {repo?.isRepo && (
+        <nav className="tabs" role="tablist" aria-label="보기 전환">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "changes"}
+            className={`tab ${tab === "changes" ? "active" : ""}`}
+            onClick={() => setTab("changes")}
+          >
+            현재 변경 <span className="tab-count">{changes.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "records"}
+            className={`tab ${tab === "records" ? "active" : ""}`}
+            onClick={() => setTab("records")}
+          >
+            작업 기록
+          </button>
+        </nav>
+      )}
+
+      {/* "작업 기록" 탭에 있어도 폼에 쓰던 내용이 사라지지 않게 숨기기만 한다 */}
+      {repo?.isRepo && (
+        <div hidden={tab !== "changes"}>
+          <RecordForm key={repoPath} repoPath={repoPath} reloadToken={reloadToken} onSaved={onRecordSaved} />
+        </div>
+      )}
+
+      {repo?.isRepo && tab === "records" && (
+        <RecordsTab key={repoPath} repoPath={repoPath} reloadToken={reloadToken} selectedId={recordId} onSelect={setRecordId} />
+      )}
+
+      {repo?.isRepo && tab === "changes" && (
         <main className="workspace">
           <aside className="changes">
             <h2 className="section-title">
@@ -275,7 +312,7 @@ export default function App() {
       )}
 
       <footer className="colophon">
-        변경은 기록됩니다. 이유는 다음 마일스톤에서. <span className="fleuron">❦</span>
+        변경은 기록됩니다. 이유와 함께. <span className="fleuron">❦</span>
       </footer>
     </div>
   );

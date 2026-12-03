@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "child_process";
 import fs from "fs";
 import path from "path";
-import { ApiError } from "./git";
+import { ApiError, requireRepo } from "./git";
 
 /** 대상 저장소 루트의 설정 파일 */
 export const CONFIG_FILE = ".codetracer.json";
@@ -119,6 +119,31 @@ export function runTestCommand(root: string, config: TestConfig): Promise<TestRe
       finish(code, timedOut ? `[codetracer] ${config.timeoutSec}초 제한 시간을 넘겨 종료했습니다.` : ""),
     );
   });
+}
+
+export interface TestConfigStatus {
+  root: string;
+  configured: boolean; // 실행할 testCommand 가 있음
+  testCommand: string | null;
+  timeoutSec: number | null;
+  error: string | null; // .codetracer.json 이 있지만 형식이 잘못됨
+}
+
+/** GET /api/tests/config: 테스트 명령 설정 여부 (실행하지 않음) */
+export async function getTestConfigStatus(inputPath: string): Promise<TestConfigStatus> {
+  const root = await requireRepo(inputPath);
+  try {
+    const config = loadTestConfig(root);
+    return {
+      root,
+      configured: !!config,
+      testCommand: config?.testCommand ?? null,
+      timeoutSec: config?.timeoutSec ?? null,
+      error: null,
+    };
+  } catch (e) {
+    return { root, configured: false, testCommand: null, timeoutSec: null, error: (e as Error).message };
+  }
 }
 
 /** 설정을 읽어 테스트 실행. 설정이 없으면 null */

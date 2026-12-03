@@ -30,10 +30,16 @@ backend/    Node.js + Express + TypeScript. git CLI 를 execFile 로 호출
                         POST /api/records, GET /api/records, GET /api/records/:id
                         POST /api/tests/run
                       POST 는 localhost Origin + JSON 본문만 허용 (다른 사이트에서 명령 실행 방지)
-frontend/   React + TypeScript + Vite (/api 는 Vite 프록시로 백엔드에 전달). 기록 화면은 아직 없음
-  src/App.tsx                   경로 입력, 저장소 정보, 변경 목록, diff 패널
-  src/components/DiffView.tsx   unified diff 렌더링
-  src/api.ts                    API 클라이언트와 타입 (backend 타입과 맞춰 둘 것)
+frontend/   React + TypeScript + Vite (/api 는 Vite 프록시로 백엔드에 전달)
+  src/App.tsx                         경로 입력, 저장소 정보, 탭("현재 변경" / "작업 기록"), 변경 목록, diff 패널
+  src/components/RecordForm.tsx       작업 기록 남기기 폼, 테스트만 실행
+  src/components/RecordsTab.tsx       작업 기록 목록(최신순)과 상세 (기록 당시 patch 로 파일별 diff)
+  src/components/TestResultView.tsx   테스트 결과 표시 (출력 접기/펴기)
+  src/components/DiffView.tsx         unified diff 렌더링
+  src/patch.ts                        기록 patch 를 파일별 조각으로 나누기
+  src/kinds.ts                        변경 유형 배지, 날짜·시간 형식 등 공용 함수
+  src/api.ts                          API 클라이언트와 타입 (backend 타입과 맞춰 둘 것)
+  요청마다 순번(useRef)을 매겨 마지막 요청의 응답만 화면에 반영한다
 scripts/verify.sh   임시 저장소를 만들어 API 결과를 git 결과와 비교하는 검증 스크립트
 docs/screenshots/   README 실행 화면
 ```
